@@ -179,7 +179,7 @@ class MainActivity : Activity() {
                 val body = c.inputStream.bufferedReader().use { it.readText() }
                 c.disconnect()
                 val tag = JSONObject(body).getString("tag_name")
-                val remote = tag.substringAfterLast('.').toIntOrNull() ?: return@Thread
+                val remote = releaseCode(tag) ?: return@Thread
                 if (remote > BuildConfig.VERSION_CODE) {
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
@@ -234,4 +234,12 @@ class MainActivity : Activity() {
         val filter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
         ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
     }
+}
+
+internal fun releaseCode(tag: String): Int? {
+    val prefix = "v1.0."
+    if (!tag.startsWith(prefix, ignoreCase = true)) return null
+    val digits = tag.drop(prefix.length)
+    if (digits.any { it !in '0'..'9' }) return null
+    return digits.toIntOrNull()?.takeIf { it > 0 }
 }
