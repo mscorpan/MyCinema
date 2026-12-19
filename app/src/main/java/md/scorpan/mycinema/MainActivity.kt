@@ -84,7 +84,7 @@ class MainActivity : Activity() {
         }
         web.webChromeClient = chrome
         web.loadUrl("$SERVER/")
-        handleShare(intent)
+        if (savedInstanceState == null) handleShare(intent)
         checkUpdate()
     }
 
@@ -108,6 +108,7 @@ class MainActivity : Activity() {
                 c.requestMethod = "POST"
                 c.doOutput = true
                 c.connectTimeout = 8000
+                c.readTimeout = 15000
                 c.setRequestProperty("Content-Type", "application/json")
                 c.outputStream.use { it.write(JSONObject().put("link", link).toString().toByteArray()) }
                 val code = c.responseCode
@@ -118,6 +119,7 @@ class MainActivity : Activity() {
             }
             runOnUiThread {
                 Toast.makeText(this, if (ok) "Trimis la MyCinema → Links" else "Nu s-a putut trimite: NAS-ul nu răspunde", Toast.LENGTH_LONG).show()
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 if (ok) web.evaluateJavascript("try{setView('links')}catch(e){}", null)
             }
         }.start()
@@ -172,13 +174,15 @@ class MainActivity : Activity() {
             try {
                 val c = URL("https://api.github.com/repos/$REPO/releases/latest").openConnection() as HttpURLConnection
                 c.connectTimeout = 8000
+                c.readTimeout = 15000
                 c.setRequestProperty("Accept", "application/vnd.github+json")
-                val body = c.inputStream.bufferedReader().readText()
+                val body = c.inputStream.bufferedReader().use { it.readText() }
                 c.disconnect()
                 val tag = JSONObject(body).getString("tag_name")
                 val remote = tag.substringAfterLast('.').toIntOrNull() ?: return@Thread
                 if (remote > BuildConfig.VERSION_CODE) {
                     runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
                         AlertDialog.Builder(this)
                             .setTitle("Versiune nouă MyCinema")
                             .setMessage("Este disponibilă versiunea $tag. Actualizezi acum?")
@@ -205,12 +209,26 @@ class MainActivity : Activity() {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context, intent: Intent) {
                 if (intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1) != id) return
+                val status = dm.query(DownloadManager.Query().setFilterById(id))?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                    else null
+                }
+                if (status != null && status != DownloadManager.STATUS_SUCCESSFUL &&
+                    status != DownloadManager.STATUS_FAILED) return
                 unregisterReceiver(this)
+                if (status != DownloadManager.STATUS_SUCCESSFUL || !file.isFile || file.length() == 0L) {
+                    Toast.makeText(ctx, "Descărcarea a eșuat. Încearcă din nou.", Toast.LENGTH_LONG).show()
+                    return
+                }
                 val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.files", file)
-                startActivity(Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, "application/vnd.android.package-archive")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                })
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, "application/vnd.android.package-archive")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                    })
+                } catch (_: android.content.ActivityNotFoundException) {
+                    Toast.makeText(ctx, "Nu există un instalator APK disponibil.", Toast.LENGTH_LONG).show()
+                }
             }
         }
         val filter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
