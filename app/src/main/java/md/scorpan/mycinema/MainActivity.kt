@@ -172,13 +172,7 @@ class MainActivity : Activity() {
     private fun checkUpdate() {
         Thread {
             try {
-                val c = URL("https://api.github.com/repos/$REPO/releases/latest").openConnection() as HttpURLConnection
-                c.connectTimeout = 8000
-                c.readTimeout = 15000
-                c.setRequestProperty("Accept", "application/vnd.github+json")
-                val body = c.inputStream.bufferedReader().use { it.readText() }
-                c.disconnect()
-                val tag = JSONObject(body).getString("tag_name")
+                val tag = latestRelease(REPO).getString("tag_name")
                 val remote = releaseCode(tag) ?: return@Thread
                 if (remote > BuildConfig.VERSION_CODE) {
                     runOnUiThread {
@@ -186,7 +180,7 @@ class MainActivity : Activity() {
                         AlertDialog.Builder(this)
                             .setTitle("Versiune nouă MyCinema")
                             .setMessage("Este disponibilă versiunea $tag. Actualizezi acum?")
-                            .setPositiveButton("Actualizează") { _, _ -> downloadUpdate() }
+                            .setPositiveButton("Actualizează") { _, _ -> downloadUpdate(tag) }
                             .setNegativeButton("Mai târziu", null)
                             .show()
                     }
@@ -196,12 +190,12 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    private fun downloadUpdate() {
+    private fun downloadUpdate(tag: String) {
         val dir = File(getExternalFilesDir(null), "updates").apply { mkdirs() }
         val file = File(dir, "MyCinema.apk")
         if (file.exists()) file.delete()
         val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-        val req = DownloadManager.Request(Uri.parse("https://github.com/$REPO/releases/latest/download/MyCinema.apk"))
+        val req = DownloadManager.Request(Uri.parse("https://github.com/$REPO/releases/download/$tag/MyCinema.apk"))
             .setTitle("MyCinema")
             .setDestinationUri(Uri.fromFile(file))
         val id = dm.enqueue(req)
@@ -242,4 +236,45 @@ internal fun releaseCode(tag: String): Int? {
     val digits = tag.drop(prefix.length)
     if (digits.any { it !in '0'..'9' }) return null
     return digits.toIntOrNull()?.takeIf { it > 0 }
+}
+
+internal fun needsReleasePage(status: Int): Boolean = status == 403 || status == 429
+
+internal fun redirectedTag(repo: String, location: String?): String? {
+    val prefix = "https://github.com/$repo/releases/tag/"
+    if (location == null || !location.startsWith(prefix)) return null
+    return location.removePrefix(prefix).takeIf { releaseCode(it) != null }
+}
+
+private fun latestRelease(repo: String): JSONObject {
+    val api = URL("https://api.github.com/repos/$repo/releases/latest").openConnection() as HttpURLConnection
+    try {
+        api.connectTimeout = 10000
+        api.readTimeout = 15000
+        api.setRequestProperty("Accept", "application/vnd.github+json")
+        val status = api.responseCode
+        if (status == 200) return JSONObject(api.inputStream.bufferedReader().use { it.readText() })
+        if (!needsReleasePage(status)) throw java.io.IOException("HTTP $status")
+    } finally {
+        api.disconnect()
+    }
+
+    // Public releases/latest redirects to the exact tag even when API requests are limited.
+    val page = URL("https://github.com/$repo/releases/latest").openConnection() as HttpURLConnection
+    try {
+        page.instanceFollowRedirects = false
+        page.connectTimeout = 10000
+        page.readTimeout = 15000
+        if (page.responseCode !in 301..303 && page.responseCode !in 307..308) {
+            throw java.io.IOException("HTTP ${page.responseCode}")
+        }
+        val tag = redirectedTag(repo, page.getHeaderField("Location"))
+            ?: throw java.io.IOException("Invalid release redirect")
+        val apk = repo.substringAfter('/') + ".apk"
+        val asset = JSONObject().put("name", apk)
+            .put("browser_download_url", "https://github.com/$repo/releases/download/$tag/$apk")
+        return JSONObject().put("tag_name", tag).put("assets", org.json.JSONArray().put(asset))
+    } finally {
+        page.disconnect()
+    }
 }
